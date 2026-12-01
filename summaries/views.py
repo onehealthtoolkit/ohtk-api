@@ -1,5 +1,8 @@
+from calendar import monthrange
 from datetime import datetime, timedelta, timezone
-from django.http import HttpResponse
+from zoneinfo import ZoneInfo
+from django.conf import settings
+from django.http import HttpResponse, HttpResponseBadRequest
 from accounts.models import Authority, AuthorityUser
 import xlwt
 from django.utils.dateparse import parse_datetime
@@ -17,7 +20,7 @@ import pandas as pd
 import tempfile
 from django.http import FileResponse
 import os
-from django.db.models.functions import TruncDay
+from django.db.models.functions import TruncDate
 from django.utils.translation import gettext as _
 
 # Create your views here.
@@ -535,16 +538,32 @@ def export_incident_report_xls(request):
 
 
 def export_zero_report_xls(request):
+    try:
+        selected_month_end = parse_datetime(request.GET.get("toDate", ""))
+    except ValueError:
+        selected_month_end = None
+    if selected_month_end is None:
+        return HttpResponseBadRequest("A valid toDate is required.")
+
+    # The month picker sends the last local day at midnight as an ISO timestamp.
+    # Even when serialized in UTC, that instant falls in the selected month.
+    year, month = selected_month_end.year, selected_month_end.month
+    days_in_month = monthrange(year, month)[1]
+    report_tz = ZoneInfo(settings.REPORTING_TIME_ZONE)
+    from_date = datetime(year, month, 1, tzinfo=report_tz)
+    to_date = datetime(year, month, days_in_month, tzinfo=report_tz)
+    end_exclusive = to_date + timedelta(days=1)
+
     authority_id = request.GET.get("authorityId")
     authority = Authority.objects.get(pk=authority_id)
     sub_authorities = authority.all_inherits_down()
 
-    from_date, to_date, tzinfo = parse_date_from_str(request)
-
     rows = (
-        ZeroReport.objects.annotate(day=TruncDay("created_at"))
+        ZeroReport.objects.annotate(day=TruncDate("created_at", tzinfo=report_tz))
         .order_by("-day")
         .filter(
+            created_at__gte=from_date,
+            created_at__lt=end_exclusive,
             reported_by__in=AuthorityUser.objects.filter(
                 authority__in=sub_authorities,
                 is_active=True,
@@ -563,10 +582,6 @@ def export_zero_report_xls(request):
         )
         .annotate(total=Count("id"))
     )
-    if from_date:
-        rows = rows.filter(created_at__gte=from_date)
-    if to_date:
-        rows = rows.filter(created_at__lte=to_date)
 
     # print(rows.query)
     dataList = []
@@ -582,15 +597,12 @@ def export_zero_report_xls(request):
                 "address": row["reported_by__authorityuser__address"],
                 "telephone": row["reported_by__authorityuser__telephone"],
                 "Authority": row["reported_by__authorityuser__authority__name"],
-                "Join Date": str(
-                    row["reported_by__date_joined"]
-                    .replace(tzinfo=tzinfo)
-                    .astimezone()
-                    .strftime("%d/%m/%Y %H:%M:%S")
-                ),
+                "Join Date": row["reported_by__date_joined"]
+                .astimezone(report_tz)
+                .strftime("%d/%m/%Y %H:%M:%S"),
             }
-            for i in range(to_date.astimezone().day):
-                data["Day " + str(i + 1)] = ""
+            for day in range(1, days_in_month + 1):
+                data[f"Day {day}"] = ""
             dataList.append(data)
         data["Day " + str(row["day"].day)] = row["total"]
     # print(json.dumps(dataList, indent=4))
@@ -609,8 +621,8 @@ def export_zero_report_xls(request):
             _("authority"),
             _("joinDate"),
         ]
-        for i in range(to_date.astimezone().day):
-            header.append(f'{_("day")} {str(i + 1)}')
+        for day in range(1, days_in_month + 1):
+            header.append(f'{_("day")} {day}')
 
     try:
         tmp = tempfile.NamedTemporaryFile(suffix=".xlsx", delete=False)
@@ -630,9 +642,10 @@ def export_zero_report_xls(request):
                 worksheet.merge_cells("A1:E1")
                 worksheet["A1"] = _("zeroReport")
                 worksheet.merge_cells("A2:E2")
-                worksheet[
-                    "A2"
-                ] = f'{_("from")} {format_date(from_date)} {_("to")} {format_date(to_date)}'
+                worksheet["A2"] = (
+                    f'{_("from")} {format_date(from_date, report_tz)} '
+                    f'{_("to")} {format_date(to_date, report_tz)}'
+                )
                 worksheet.merge_cells("A3:E3")
                 worksheet["A3"] = f'{_("authority")} {authority.name}'
                 worksheet.column_dimensions["A"].width = 30
@@ -641,7 +654,7 @@ def export_zero_report_xls(request):
         response[
             "Content-Disposition"
         ] = "attachment; filename=%s" % urllib.parse.quote(
-            f'zero_report_{from_date.astimezone().strftime("%m_%Y")}.xlsx'
+            f'zero_report_{from_date.strftime("%m_%Y")}.xlsx'
         )
         return response
     finally:
@@ -973,7 +986,7 @@ def responseJsonExcel(dataList, outputName, header={}):
         os.remove(tmp.name)
 
 
-def format_date(date):
-    month_str = _(date.astimezone().strftime("%b"))
-    date_str = date.astimezone().strftime(f"%d-{month_str}-%Y")
-    return date_str
+def format_date(date, tzinfo=None):
+    local_date = date.astimezone(tzinfo)
+    month_str = _(local_date.strftime("%b"))
+    return local_date.strftime(f"%d-{month_str}-%Y")

@@ -216,6 +216,9 @@ LANGUAGE_CODE = "en-us"
 
 TIME_ZONE = "UTC"
 
+# Calendar timezone for the Zero Report workbook.
+REPORTING_TIME_ZONE = os.getenv("REPORTING_TIME_ZONE", "Asia/Vientiane")
+
 USE_I18N = True
 
 USE_TZ = True
