@@ -2,7 +2,7 @@ from datetime import date, datetime, timedelta, timezone
 from io import BytesIO
 from unittest.mock import patch
 
-from django.test import TestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 from graphql_jwt.testcases import JSONWebTokenClient
 from openpyxl import load_workbook
 
@@ -11,6 +11,7 @@ from cases.models import Case
 from common.reporting import reporting_localdate
 from observations.models import Definition, SubjectRecord
 from reports.models import Category, IncidentReport, ReportType
+from summaries import views
 
 
 NOVEMBER_FROM = "2026-10-31T17:00:00.000Z"  # 1 Nov 00:00 Asia/Vientiane
@@ -37,6 +38,54 @@ def response_bytes(response):
     if getattr(response, "streaming", False):
         return b"".join(response.streaming_content)
     return response.content
+
+
+@override_settings(REPORTING_TIME_ZONE="Asia/Vientiane")
+class ExportDateInputTests(SimpleTestCase):
+    def test_selected_calendar_dates_override_legacy_offset_across_dst(self):
+        cases = (
+            ("2026-07-01", "2026-07-01T07:00:00Z", "2026-07-02T06:59:59.999Z", 480),
+            ("2026-12-01", "2026-12-01T08:00:00Z", "2026-12-02T07:59:59.999Z", 420),
+        )
+        factory = RequestFactory()
+        for selected, legacy_from, legacy_to, offset in cases:
+            with self.subTest(selected=selected):
+                request = factory.get(
+                    "/excels/incident_report",
+                    {
+                        "fromDay": selected,
+                        "toDay": selected,
+                        "fromDate": legacy_from,
+                        "toDate": legacy_to,
+                        "timezoneOffset": offset,
+                    },
+                )
+                window = views.parse_date_from_str(request)
+                day = date.fromisoformat(selected)
+                self.assertEqual(day, window.start.date())
+                self.assertEqual(day + timedelta(days=1), window.end.date())
+
+    def test_invalid_dates_return_bad_request_for_each_export(self):
+        exports = (
+            views.export_inactive_reporter_xls,
+            views.export_reporter_performance_xls,
+            views.export_incident_report_xls,
+            views.export_observation_xls,
+            views.export_lahis_summarized_table_xls,
+        )
+        invalid_dates = (
+            {"fromDay": "2026-02-30"},
+            {"toDay": "invalid"},
+            {"toDay": "9999-12-31"},
+            {"fromDate": "invalid"},
+            {"fromDate": "2026-07-01T07:00:00.000Z", "timezoneOffset": "invalid"},
+        )
+        factory = RequestFactory()
+        for view in exports:
+            for params in invalid_dates:
+                with self.subTest(view=view.__name__, params=params):
+                    response = view(factory.get("/excels/", params))
+                    self.assertEqual(response.status_code, 400)
 
 
 @override_settings(REPORTING_TIME_ZONE="Asia/Vientiane")

@@ -87,6 +87,14 @@ class ReportingTimezoneHelperTests(SimpleTestCase):
         self.assertTrue(window.start <= morning < window.end)
         self.assertFalse(window.start <= december_0300 < window.end)
 
+    def test_legacy_calendar_date_uses_the_supplied_day(self):
+        self.assertEqual(
+            date(2026, 7, 1), browser_calendar_day("2026-07-01", 480)
+        )
+
+    def test_blank_legacy_date_leaves_the_bound_open(self):
+        self.assertIsNone(browser_calendar_day(" ", 480))
+
     @override_settings(REPORTING_TIME_ZONE="America/New_York")
     def test_configured_timezone_is_not_hard_coded_to_laos(self):
         # 1 Nov 2026 00:00 EDT is 04:00 UTC. 06:30 local is 10:30 UTC.

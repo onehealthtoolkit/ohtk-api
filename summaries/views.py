@@ -1,5 +1,6 @@
 from calendar import monthrange
 from datetime import datetime, timedelta
+from functools import wraps
 from django.http import HttpResponse, HttpResponseBadRequest
 from accounts.models import Authority, AuthorityUser
 import xlwt
@@ -28,16 +29,25 @@ import os
 from django.db.models.functions import TruncDate
 from django.utils.translation import gettext as _
 
-# Create your views here.
+
+def _with_export_window(view):
+    @wraps(view)
+    def wrapped(request):
+        try:
+            window = parse_date_from_str(request)
+        except (ValueError, OverflowError):
+            return HttpResponseBadRequest("Invalid export date range.")
+        return view(request, window)
+
+    return wrapped
 
 
-def export_inactive_reporter_xls(request):
+@_with_export_window
+def export_inactive_reporter_xls(request, window):
     authority_id = request.GET.get("authorityId")
     authority = Authority.objects.get(pk=authority_id)
     sub_authorities = authority.all_inherits_down()
     dataFrameFormat = request.GET.get("dataFrameFormat")
-
-    window = parse_date_from_str(request)
 
     exclude = (
         IncidentReport.objects.all()
@@ -135,13 +145,12 @@ def export_inactive_reporter_xls(request):
         # return HttpResponse(columns)
 
 
-def export_reporter_performance_xls(request):
+@_with_export_window
+def export_reporter_performance_xls(request, window):
     authority_id = request.GET.get("authorityId")
     authority = Authority.objects.get(pk=authority_id)
     sub_authorities = authority.all_inherits_down()
     dataFrameFormat = request.GET.get("dataFrameFormat")
-
-    window = parse_date_from_str(request)
 
     incident_reports = (
         IncidentReport.objects.annotate(total=Func("id", function="Count"))
@@ -256,7 +265,8 @@ def export_reporter_performance_xls(request):
         # return HttpResponse("return this string")
 
 
-def export_lahis_summarized_table_xls(request):
+@_with_export_window
+def export_lahis_summarized_table_xls(request, window):
     """
     LAHIS-only FAO summarized dashboard table (.xlsx).
     Fixed report type (Animal Sick/Death); all authorities; optional date range.
@@ -273,7 +283,6 @@ def export_lahis_summarized_table_xls(request):
         resolve_fixed_report_type,
     )
 
-    window = parse_date_from_str(request)
     try:
         report_type = resolve_fixed_report_type()
     except ReportType.DoesNotExist:
@@ -304,13 +313,12 @@ def export_lahis_summarized_table_xls(request):
     return response
 
 
-def export_incident_report_xls(request):
+@_with_export_window
+def export_incident_report_xls(request, window):
     authority_id = request.GET.get("authorityId")
     authority = Authority.objects.get(pk=authority_id)
     sub_authorities = authority.all_inherits_down()
     columnSplit = request.GET.get("columnSplit")
-
-    window = parse_date_from_str(request)
 
     report_type = ReportType.objects.get(pk=request.GET.get("reportTypeId"))
     from cases.models import Case
@@ -658,11 +666,10 @@ def export_zero_report_xls(request):
     # return HttpResponse(json.dumps(dataList, indent=4))
 
 
-def export_observation_xls(request):
+@_with_export_window
+def export_observation_xls(request, window):
     definition_id = request.GET.get("definitionId")
     definition = Definition.objects.get(pk=definition_id)
-
-    window = parse_date_from_str(request)
 
     rows = (
         SubjectRecord.objects.all()
@@ -823,10 +830,9 @@ def parse_date_from_str(request) -> ReportingWindow:
     midnight bounds in ``REPORTING_TIME_ZONE``: ``fromDay`` inclusive and
     ``toDay`` inclusive, so the upper timestamp is the next local midnight.
 
-    Existing clients still send ``fromDate`` and ``toDate`` as UTC instants
-    plus JavaScript ``timezoneOffset``. The offset converts each instant to
-    the browser-local calendar date. The offset is not written onto the
-    instant, and the instant is not read in the reporting timezone.
+    For legacy clients, ``fromDate`` and ``toDate`` are UTC instants and
+    ``timezoneOffset`` is the browser's offset in minutes. A single offset
+    can only recover the selected dates if it applies at both instants.
     """
     from_day = _calendar_day_param(request.GET.get("fromDay"))
     to_day = _calendar_day_param(request.GET.get("toDay"))

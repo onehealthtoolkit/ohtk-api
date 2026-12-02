@@ -68,7 +68,7 @@ def browser_calendar_day(value, js_offset_minutes):
     it does not read the instant in ``REPORTING_TIME_ZONE``. A ``YYYY-MM-DD``
     string is already a calendar date and is returned as-is.
     """
-    if value is None or value == "":
+    if value is None:
         return None
     if isinstance(value, datetime):
         aware = _as_aware(value)
@@ -76,9 +76,14 @@ def browser_calendar_day(value, js_offset_minutes):
         return value
     else:
         text = str(value).strip()
+        if not text:
+            return None
+        day = parse_date(text)
+        if day is not None:
+            return day
         parsed = parse_datetime(text)
         if parsed is None:
-            return parse_date(text)
+            raise ValueError("Expected an ISO date or timestamp")
         aware = _as_aware(parsed)
     return aware.astimezone(browser_timezone(js_offset_minutes)).date()
 
