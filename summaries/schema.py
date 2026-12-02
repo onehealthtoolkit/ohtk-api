@@ -1,18 +1,27 @@
 from datetime import timedelta
 
 import graphene
-from django.db.models.functions import TruncDay
+from django.db.models.functions import TruncDate
 from django.db.models import Count
-from django.utils.timezone import now
 from graphql import GraphQLError
 from graphql_jwt.decorators import login_required
 
 from accounts.models import Authority, AuthorityUser, User
 from cases.models import Case
 from cases.schema import CaseType
+from common.reporting import (
+    ReportingWindow,
+    apply_created_at_window,
+    reporting_localdate,
+    reporting_timezone,
+)
 from reports.models import IncidentReport, ReportAggregateView
 from reports.schema.types import IncidentReportType
 from django.db.models import F
+
+
+def _reporting_day(field):
+    return TruncDate(field, tzinfo=reporting_timezone())
 
 
 class StatType(graphene.ObjectType):
@@ -107,7 +116,7 @@ class Query(graphene.ObjectType):
             user.is_authority_user
             and user.authorityuser.has_summary_view_permission_on(authority_id)
         ):
-            from_date = now().today() - timedelta(days=30)
+            from_date = reporting_localdate() - timedelta(days=30)
 
             sub_authorities = authority.all_inherits_down()
             cases = Case.objects.filter(
@@ -138,7 +147,7 @@ class Query(graphene.ObjectType):
         ):
             sub_authorities = authority.all_inherits_down()
             q = (
-                IncidentReport.objects.annotate(day=TruncDay("created_at"))
+                IncidentReport.objects.annotate(day=_reporting_day("created_at"))
                 .filter(relevant_authorities__in=sub_authorities, test_flag=False)
                 .values(
                     "report_type__category__name",
@@ -153,11 +162,9 @@ class Query(graphene.ObjectType):
                 .order_by("report_type__category__ordering", "day")
             )
             # print(q.query)
-            if from_date:
-                q = q.filter(created_at__gte=from_date)
-
-            if to_date:
-                q = q.filter(created_at__lte=to_date)
+            q = apply_created_at_window(
+                q, ReportingWindow.from_bounds(from_date, to_date)
+            )
 
             return q
         else:
@@ -176,7 +183,7 @@ class Query(graphene.ObjectType):
         ):
             sub_authorities = authority.all_inherits_down()
             q = (
-                Case.objects.annotate(day=TruncDay("report__created_at"))
+                Case.objects.annotate(day=_reporting_day("report__created_at"))
                 .filter(authorities__in=sub_authorities, report__test_flag=False)
                 .values(
                     "report__report_type__category__name",
@@ -190,12 +197,14 @@ class Query(graphene.ObjectType):
                 )
                 .order_by("report__report_type__category__ordering", "day")
             )
-            # print(q.query)
-            if from_date:
-                q = q.filter(created_at__gte=from_date)
-
-            if to_date:
-                q = q.filter(created_at__lte=to_date)
+            # The day axis is the report's created day, so the window uses the
+            # same timestamp. Filtering on Case.created_at dropped reports filed
+            # inside the range when the case row was created later.
+            q = apply_created_at_window(
+                q,
+                ReportingWindow.from_bounds(from_date, to_date),
+                field="report__created_at",
+            )
 
             return q
         else:
@@ -207,18 +216,16 @@ class Query(graphene.ObjectType):
         user = User.objects.get(pk=user_id)
         if user:
             q = (
-                ReportAggregateView.objects.annotate(day=TruncDay("created_at"))
+                ReportAggregateView.objects.annotate(day=_reporting_day("created_at"))
                 .filter(reported_by=user)
                 .values("day")
                 .annotate(total=Count("report_id"))
                 .order_by("day")
             )
             # print(q.query)
-            if from_date:
-                q = q.filter(created_at__gte=from_date)
-
-            if to_date:
-                q = q.filter(created_at__lte=to_date)
+            q = apply_created_at_window(
+                q, ReportingWindow.from_bounds(from_date, to_date)
+            )
 
             return q
         else:

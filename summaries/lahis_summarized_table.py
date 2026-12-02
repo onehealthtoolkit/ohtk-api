@@ -132,11 +132,9 @@ def _format_dt(value: Any) -> str:
     if not value:
         return ""
     if isinstance(value, datetime):
-        try:
-            local = value.astimezone() if value.tzinfo else value
-            return local.strftime("%d-%b-%Y %H:%M:%S")
-        except Exception:
-            return value.strftime("%d-%b-%Y %H:%M:%S")
+        from common.reporting import format_reporting_datetime
+
+        return format_reporting_datetime(value)
     return str(value)
 
 
@@ -535,6 +533,9 @@ def collect_export_rows(
     """
     Query all non-test reports of the fixed LAHIS report type (tenant-wide).
     No authority filter — operators filter in Excel if needed.
+
+    ``from_date`` is inclusive and ``to_date`` is exclusive. Both are
+    reporting-timezone day bounds when called from the Excel view.
     """
     from cases.models import Case
     from reports.models.report import IncidentReport
@@ -555,7 +556,7 @@ def collect_export_rows(
     if from_date:
         qs = qs.filter(created_at__gte=from_date)
     if to_date:
-        qs = qs.filter(created_at__lte=to_date)
+        qs = qs.filter(created_at__lt=to_date)
 
     reports = list(qs)
     case_ids = [r.case_id for r in reports if r.case_id]
