@@ -162,9 +162,9 @@ class CensusRoundOccurrence(BaseModel):
 
     @property
     def status(self):
-        from django.utils import timezone
+        from common.reporting import reporting_localdate
 
-        today = timezone.localdate()
+        today = reporting_localdate()
         if today < self.start_date:
             return "SCHEDULED"
         if today <= self.soft_finish_date:

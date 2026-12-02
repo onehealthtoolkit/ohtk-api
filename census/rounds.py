@@ -1,9 +1,9 @@
 from datetime import date
 
 from django.db.models import Q
-from django.utils import timezone
 
 from accounts.models import Authority, AuthorityUser, Village
+from common.reporting import reporting_localdate
 from census.models import (
     CensusDefinition,
     CensusRoundDefinition,
@@ -231,7 +231,7 @@ def validate_submission_occurrence(
 
 def available_occurrences_for_village(village, kind, mode=None, as_of=None):
     if as_of is None:
-        as_of = timezone.localdate()
+        as_of = reporting_localdate()
     queryset = CensusRoundOccurrence.objects.select_related(
         "definition", "target_authority"
     ).filter(

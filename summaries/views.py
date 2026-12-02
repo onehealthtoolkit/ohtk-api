@@ -1,15 +1,21 @@
 from calendar import monthrange
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
-from django.conf import settings
+from datetime import datetime, timedelta
+from functools import wraps
 from django.http import HttpResponse, HttpResponseBadRequest
 from accounts.models import Authority, AuthorityUser
 import xlwt
-from django.utils.dateparse import parse_datetime
+from django.utils.dateparse import parse_date, parse_datetime
 from observations.models import Definition, MonitoringRecord, SubjectRecord
 from reports.models.report import IncidentReport, ZeroReport
 from django.db.models import Count, OuterRef, Subquery, Func
 
+from common.reporting import (
+    ReportingWindow,
+    apply_created_at_window,
+    browser_calendar_day,
+    format_reporting_datetime,
+    reporting_timezone,
+)
 from reports.models.report_type import ReportType
 from .models import (
     parseForm,
@@ -23,27 +29,32 @@ import os
 from django.db.models.functions import TruncDate
 from django.utils.translation import gettext as _
 
-# Create your views here.
+
+def _with_export_window(view):
+    @wraps(view)
+    def wrapped(request):
+        try:
+            window = parse_date_from_str(request)
+        except (ValueError, OverflowError):
+            return HttpResponseBadRequest("Invalid export date range.")
+        return view(request, window)
+
+    return wrapped
 
 
-def export_inactive_reporter_xls(request):
+@_with_export_window
+def export_inactive_reporter_xls(request, window):
     authority_id = request.GET.get("authorityId")
     authority = Authority.objects.get(pk=authority_id)
     sub_authorities = authority.all_inherits_down()
     dataFrameFormat = request.GET.get("dataFrameFormat")
-
-    from_date, to_date, tzinfo = parse_date_from_str(request)
 
     exclude = (
         IncidentReport.objects.all()
         .filter(relevant_authorities__in=sub_authorities, test_flag=False)
         .values_list("reported_by__id")
     )
-    if from_date:
-        exclude = exclude.filter(created_at__gte=from_date)
-
-    if to_date:
-        exclude = exclude.filter(created_at__lte=to_date)
+    exclude = apply_created_at_window(exclude, window)
 
     rows = (
         AuthorityUser.objects.exclude(id__in=exclude)
@@ -78,7 +89,14 @@ def export_inactive_reporter_xls(request):
         font_style.font.bold = True
 
         row_num = write_header(
-            row_num, 0, 6, ws, _("inactiveReporter"), from_date, to_date, authority
+            row_num,
+            0,
+            6,
+            ws,
+            _("inactiveReporter"),
+            window.start,
+            window.until,
+            authority,
         )
         columns = [
             _("username"),
@@ -105,12 +123,9 @@ def export_inactive_reporter_xls(request):
             row_num += 1
             col_num = 0
             for item in row:
-                if type(row[item]) == datetime:
-                    value = str(
-                        row[item]
-                        .replace(tzinfo=tzinfo)
-                        .astimezone()
-                        .strftime("%d/%m/%Y %H:%M:%S")
+                if isinstance(row[item], datetime):
+                    value = format_reporting_datetime(
+                        row[item], "%d/%m/%Y %H:%M:%S"
                     )
                     auto_column_width(ws, col_num, value)
                     ws.write(
@@ -130,13 +145,12 @@ def export_inactive_reporter_xls(request):
         # return HttpResponse(columns)
 
 
-def export_reporter_performance_xls(request):
+@_with_export_window
+def export_reporter_performance_xls(request, window):
     authority_id = request.GET.get("authorityId")
     authority = Authority.objects.get(pk=authority_id)
     sub_authorities = authority.all_inherits_down()
     dataFrameFormat = request.GET.get("dataFrameFormat")
-
-    from_date, to_date, tzinfo = parse_date_from_str(request)
 
     incident_reports = (
         IncidentReport.objects.annotate(total=Func("id", function="Count"))
@@ -146,20 +160,14 @@ def export_reporter_performance_xls(request):
         )
         .values("total")
     )
-    if from_date:
-        incident_reports = incident_reports.filter(created_at__gte=from_date)
-    if to_date:
-        incident_reports = incident_reports.filter(created_at__lte=to_date)
+    incident_reports = apply_created_at_window(incident_reports, window)
 
     zero_reports = (
         ZeroReport.objects.annotate(total=Func("id", function="Count"))
         .filter(reported_by=OuterRef("pk"))
         .values("total")
     )
-    if from_date:
-        zero_reports = zero_reports.filter(created_at__gte=from_date)
-    if to_date:
-        zero_reports = zero_reports.filter(created_at__lte=to_date)
+    zero_reports = apply_created_at_window(zero_reports, window)
 
     rows = (
         AuthorityUser.objects.filter(
@@ -198,7 +206,14 @@ def export_reporter_performance_xls(request):
         font_style.font.bold = True
 
         row_num = write_header(
-            row_num, 0, 8, ws, _("reporterPerformance"), from_date, to_date, authority
+            row_num,
+            0,
+            8,
+            ws,
+            _("reporterPerformance"),
+            window.start,
+            window.until,
+            authority,
         )
 
         columns = [
@@ -230,12 +245,9 @@ def export_reporter_performance_xls(request):
             row_num += 1
             col_num = 0
             for item in row:
-                if type(row[item]) == datetime:
-                    value = str(
-                        row[item]
-                        .replace(tzinfo=tzinfo)
-                        .astimezone()
-                        .strftime("%d/%m/%Y %H:%M:%S")
+                if isinstance(row[item], datetime):
+                    value = format_reporting_datetime(
+                        row[item], "%d/%m/%Y %H:%M:%S"
                     )
                     ws.write(
                         row_num,
@@ -253,7 +265,8 @@ def export_reporter_performance_xls(request):
         # return HttpResponse("return this string")
 
 
-def export_lahis_summarized_table_xls(request):
+@_with_export_window
+def export_lahis_summarized_table_xls(request, window):
     """
     LAHIS-only FAO summarized dashboard table (.xlsx).
     Fixed report type (Animal Sick/Death); all authorities; optional date range.
@@ -270,7 +283,6 @@ def export_lahis_summarized_table_xls(request):
         resolve_fixed_report_type,
     )
 
-    from_date, to_date, _tzinfo = parse_date_from_str(request)
     try:
         report_type = resolve_fixed_report_type()
     except ReportType.DoesNotExist:
@@ -279,8 +291,8 @@ def export_lahis_summarized_table_xls(request):
         )
 
     rows = collect_export_rows(
-        from_date=from_date,
-        to_date=to_date,
+        from_date=window.start,
+        to_date=window.end,
         report_type=report_type,
     )
     wb = build_workbook(rows)
@@ -301,13 +313,12 @@ def export_lahis_summarized_table_xls(request):
     return response
 
 
-def export_incident_report_xls(request):
+@_with_export_window
+def export_incident_report_xls(request, window):
     authority_id = request.GET.get("authorityId")
     authority = Authority.objects.get(pk=authority_id)
     sub_authorities = authority.all_inherits_down()
     columnSplit = request.GET.get("columnSplit")
-
-    from_date, to_date, tzinfo = parse_date_from_str(request)
 
     report_type = ReportType.objects.get(pk=request.GET.get("reportTypeId"))
     from cases.models import Case
@@ -332,10 +343,7 @@ def export_incident_report_xls(request):
             "ai_suspected",
         )
     )
-    if from_date:
-        rows = rows.filter(created_at__gte=from_date)
-    if to_date:
-        rows = rows.filter(created_at__lte=to_date)
+    rows = apply_created_at_window(rows, window)
 
     rows = list(rows)
     case_ids = [r["case_id"] for r in rows if r["case_id"]]
@@ -383,9 +391,7 @@ def export_incident_report_xls(request):
                 report_td=str(row["id"]),
                 data=row["data"],
                 incident_data={
-                    "__created_at": str(
-                        row["created_at"].astimezone().strftime("%d-%b-%Y %H:%M:%S")
-                    ),
+                    "__created_at": format_reporting_datetime(row["created_at"]),
                     "__incident_date": row["incident_date"].strftime(
                         "%d-%b-%Y %H:%M:%S"
                     ),
@@ -393,7 +399,7 @@ def export_incident_report_xls(request):
                     "__reported_by__first_name": row["reported_by__first_name"],
                     "__case_id": str(row["case_id"]),
                     "__stopped_at": (
-                        case.stopped_at.astimezone().strftime("%d-%b-%Y %H:%M:%S")
+                        format_reporting_datetime(case.stopped_at)
                         if case and case.stopped_at
                         else ""
                     ),
@@ -415,8 +421,8 @@ def export_incident_report_xls(request):
             f"report_{report_type.name}",
             header={
                 "title": "Incident Reports",
-                "from_date": from_date,
-                "to_date": to_date,
+                "from_date": window.start,
+                "to_date": window.until,
                 "authority": authority,
                 "report_type": report_type,
             },
@@ -463,8 +469,8 @@ def export_incident_report_xls(request):
             col_num,
             ws,
             _("incidentReport"),
-            from_date,
-            to_date,
+            window.start,
+            window.until,
             authority,
             report_type,
         )
@@ -498,9 +504,7 @@ def export_incident_report_xls(request):
                 )
             created = row["created_at"]
             if isinstance(created, datetime):
-                created = created.replace(tzinfo=tzinfo).astimezone().strftime(
-                    "%d-%b-%Y %H:%M:%S"
-                )
+                created = format_reporting_datetime(created)
             incident = row["incident_date"]
             if hasattr(incident, "strftime"):
                 incident = incident.strftime("%d-%b-%Y %H:%M:%S")
@@ -513,7 +517,7 @@ def export_incident_report_xls(request):
                 str(row["id"]),
                 json.dumps(row["data"] or {}, indent=2),
                 (
-                    case.stopped_at.astimezone().strftime("%d-%b-%Y %H:%M:%S")
+                    format_reporting_datetime(case.stopped_at)
                     if case and case.stopped_at
                     else ""
                 ),
@@ -549,7 +553,7 @@ def export_zero_report_xls(request):
     # Even when serialized in UTC, that instant falls in the selected month.
     year, month = selected_month_end.year, selected_month_end.month
     days_in_month = monthrange(year, month)[1]
-    report_tz = ZoneInfo(settings.REPORTING_TIME_ZONE)
+    report_tz = reporting_timezone()
     from_date = datetime(year, month, 1, tzinfo=report_tz)
     to_date = datetime(year, month, days_in_month, tzinfo=report_tz)
     end_exclusive = to_date + timedelta(days=1)
@@ -597,9 +601,9 @@ def export_zero_report_xls(request):
                 "address": row["reported_by__authorityuser__address"],
                 "telephone": row["reported_by__authorityuser__telephone"],
                 "Authority": row["reported_by__authorityuser__authority__name"],
-                "Join Date": row["reported_by__date_joined"]
-                .astimezone(report_tz)
-                .strftime("%d/%m/%Y %H:%M:%S"),
+                "Join Date": format_reporting_datetime(
+                    row["reported_by__date_joined"], "%d/%m/%Y %H:%M:%S"
+                ),
             }
             for day in range(1, days_in_month + 1):
                 data[f"Day {day}"] = ""
@@ -662,11 +666,10 @@ def export_zero_report_xls(request):
     # return HttpResponse(json.dumps(dataList, indent=4))
 
 
-def export_observation_xls(request):
+@_with_export_window
+def export_observation_xls(request, window):
     definition_id = request.GET.get("definitionId")
     definition = Definition.objects.get(pk=definition_id)
-
-    from_date, to_date, tzinfo = parse_date_from_str(request)
 
     rows = (
         SubjectRecord.objects.all()
@@ -684,11 +687,8 @@ def export_observation_xls(request):
             "form_data",
         )
     )
-    if from_date:
-        rows = rows.filter(created_at__gte=from_date)
-    if to_date:
-        rows = rows.filter(created_at__lte=to_date)
-    if from_date is None and to_date is None:
+    rows = apply_created_at_window(rows, window)
+    if window.start is None and window.end is None:
         rows = rows.order_by("-id")[:10000]
 
     # print(rows.query)
@@ -703,9 +703,7 @@ def export_observation_xls(request):
             report_td=str(row["id"]),
             data=row["form_data"],
             incident_data={
-                "__created_at": str(
-                    row["created_at"].astimezone().strftime("%d-%b-%Y %H:%M:%S")
-                ),
+                "__created_at": format_reporting_datetime(row["created_at"]),
                 "identity": row["identity"],
                 "title": row["title"],
                 "description": row["description"],
@@ -731,11 +729,8 @@ def export_observation_xls(request):
             "form_data",
         )
     )
-    if from_date:
-        monitoring_rows = monitoring_rows.filter(created_at__gte=from_date)
-    if to_date:
-        monitoring_rows = monitoring_rows.filter(created_at__lte=to_date)
-    if from_date is None and to_date is None:
+    monitoring_rows = apply_created_at_window(monitoring_rows, window)
+    if window.start is None and window.end is None:
         monitoring_rows = monitoring_rows.order_by("-id")[:10000]
 
     # print(rows.query)
@@ -750,9 +745,7 @@ def export_observation_xls(request):
             report_td=str(row["subject__id"]),
             data=row["form_data"],
             incident_data={
-                "__created_at": str(
-                    row["created_at"].astimezone().strftime("%d-%b-%Y %H:%M:%S")
-                ),
+                "__created_at": format_reporting_datetime(row["created_at"]),
                 "title": row["title"],
                 "description": row["description"],
             },
@@ -785,10 +778,10 @@ def export_observation_xls(request):
 
                 worksheet.merge_cells("A3:D3")
                 dtxt = ""
-                if from_date:
-                    dtxt += f'From {from_date.astimezone().strftime("%d-%b-%Y")}'
-                if to_date:
-                    dtxt += f'To {to_date.astimezone().strftime("%d-%b-%Y")}'
+                if window.start:
+                    dtxt += f"From {format_date(window.start)}"
+                if window.until:
+                    dtxt += f"To {format_date(window.until)}"
                 worksheet["A3"] = dtxt
 
                 worksheet.column_dimensions["A"].width = 30
@@ -813,7 +806,7 @@ def export_observation_xls(request):
         response[
             "Content-Disposition"
         ] = "attachment; filename=%s" % urllib.parse.quote(
-            f'observation_report{"_"+from_date.astimezone().strftime("%m_%Y") if from_date else  ""}.xlsx'
+            f'observation_report{"_"+window.start.strftime("%m_%Y") if window.start else ""}.xlsx'
         )
         return response
     finally:
@@ -821,17 +814,34 @@ def export_observation_xls(request):
     # return HttpResponse(json.dumps(dataList, indent=4))
 
 
-def parse_date_from_str(request):
-    tzinfo = timezone(timedelta(minutes=int(request.GET.get("timezoneOffset"))))
-    from_date = parse_datetime(request.GET.get("fromDate"))
-    if from_date is not None:
-        from_date = from_date.replace(tzinfo=tzinfo)
+def _calendar_day_param(value):
+    if value is None or str(value).strip() == "":
+        return None
+    day = parse_date(str(value).strip())
+    if day is None:
+        raise ValueError("Expected YYYY-MM-DD")
+    return day
 
-    to_date = parse_datetime(request.GET.get("toDate"))
-    if to_date is not None:
-        to_date = to_date.replace(tzinfo=tzinfo)
 
-    return from_date, to_date, tzinfo
+def parse_date_from_str(request) -> ReportingWindow:
+    """Excel window for the calendar days the user picked.
+
+    ``fromDay`` and ``toDay`` are ``YYYY-MM-DD`` dates. They are applied as
+    midnight bounds in ``REPORTING_TIME_ZONE``: ``fromDay`` inclusive and
+    ``toDay`` inclusive, so the upper timestamp is the next local midnight.
+
+    For legacy clients, ``fromDate`` and ``toDate`` are UTC instants and
+    ``timezoneOffset`` is the browser's offset in minutes. A single offset
+    can only recover the selected dates if it applies at both instants.
+    """
+    from_day = _calendar_day_param(request.GET.get("fromDay"))
+    to_day = _calendar_day_param(request.GET.get("toDay"))
+    offset = request.GET.get("timezoneOffset", "0")
+    if from_day is None:
+        from_day = browser_calendar_day(request.GET.get("fromDate"), offset)
+    if to_day is None:
+        to_day = browser_calendar_day(request.GET.get("toDate"), offset)
+    return ReportingWindow.for_days(from_day, to_day)
 
 
 def auto_column_width(ws, col_num, value):
@@ -962,7 +972,10 @@ def responseJsonExcel(dataList, outputName, header={}):
                     worksheet.cell(
                         row=2,
                         column=1,
-                        value=f'From {header["from_date"].astimezone().strftime("%d-%b-%Y")} To {header["to_date"].astimezone().strftime("%d-%b-%Y")}',
+                        value=(
+                            f'From {format_date(header["from_date"])} '
+                            f'To {format_date(header["to_date"])}'
+                        ),
                     )
                     worksheet.cell(
                         row=3,
@@ -987,6 +1000,8 @@ def responseJsonExcel(dataList, outputName, header={}):
 
 
 def format_date(date, tzinfo=None):
-    local_date = date.astimezone(tzinfo)
+    if date is None:
+        return ""
+    local_date = date.astimezone(tzinfo or reporting_timezone())
     month_str = _(local_date.strftime("%b"))
     return local_date.strftime(f"%d-{month_str}-%Y")
