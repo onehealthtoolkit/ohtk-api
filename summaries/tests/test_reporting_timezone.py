@@ -302,6 +302,165 @@ class ExportReportingTimezoneTests(TestCase):
         self.assertNotIn(str(excluded.id), rendered)
 
 
+BROWSER_WINDOWS = {
+    "utc+7 end of picked day": {
+        "fromDate": "2026-10-31T17:00:00.000Z",
+        "toDate": "2026-11-30T16:59:59.999Z",
+        "timezoneOffset": -420,
+    },
+    "utc browser end of 30 Nov": {
+        "fromDate": "2026-11-01T00:00:00.000Z",
+        "toDate": "2026-11-30T23:59:59.999Z",
+        "timezoneOffset": 0,
+    },
+    "calendar days": {
+        "fromDay": "2026-11-01",
+        "toDay": "2026-11-30",
+    },
+}
+
+
+@override_settings(REPORTING_TIME_ZONE="Asia/Vientiane")
+class ExportBrowserCalendarDayTests(TestCase):
+    """Picked days stay the browser's days, then use reporting-zone midnights."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.authority = Authority.objects.create(code="LA-BROWSER", name="Browser")
+        cls.category = Category.objects.create(name="browser-tz")
+        cls.report_type = ReportType.objects.create(
+            name="Animal Sick/Death",
+            category=cls.category,
+            definition={"sections": []},
+            published=True,
+        )
+        cls.morning_user = AuthorityUser.objects.create(
+            username="morning-user",
+            first_name="Morning",
+            last_name="User",
+            authority=cls.authority,
+            role=AuthorityUser.Role.REPORTER,
+        )
+        cls.december_user = AuthorityUser.objects.create(
+            username="december-user",
+            first_name="December",
+            last_name="User",
+            authority=cls.authority,
+            role=AuthorityUser.Role.REPORTER,
+        )
+        cls.definition = Definition.objects.create(
+            name="Browser herd",
+            register_form_definition={"sections": []},
+            title_template="{{data.marker}}",
+            description_template="description",
+            identity_template="{{data.marker}}",
+        )
+        cls.morning_report = cls.file("2026-10-31T23:30:00+00:00", cls.morning_user)
+        cls.december_0300 = cls.file("2026-11-30T20:00:00+00:00", cls.december_user)
+        cls.december_0630 = cls.file("2026-11-30T23:30:00+00:00", cls.december_user)
+        cls.morning_observation = cls.observe("morning-herd", "2026-10-31T23:30:00+00:00")
+        cls.december_observation = cls.observe(
+            "december-0300", "2026-11-30T20:00:00+00:00"
+        )
+
+    @classmethod
+    def file(cls, timestamp, reporter):
+        report = IncidentReport.objects.create(
+            reported_by=reporter,
+            report_type=cls.report_type,
+            data={},
+            origin_data={},
+            incident_date=date(2026, 11, 1),
+            relevant_authority_resolved=True,
+        )
+        report.relevant_authorities.add(cls.authority)
+        return stamp(report, timestamp)
+
+    @classmethod
+    def observe(cls, marker, timestamp):
+        record = SubjectRecord.objects.create(
+            definition=cls.definition,
+            form_data={"marker": marker},
+        )
+        return stamp(record, timestamp)
+
+    def rendered_sheet(self, response, sheet_name=None):
+        self.assertEqual(200, response.status_code)
+        with BytesIO(response_bytes(response)) as content:
+            workbook = load_workbook(content)
+        self.addCleanup(workbook.close)
+        sheet = workbook[sheet_name or workbook.sheetnames[0]]
+        return " ".join(
+            str(cell.value)
+            for row in sheet.iter_rows()
+            for cell in row
+            if cell.value is not None
+        )
+
+    def test_each_export_uses_the_picked_november_days(self):
+        for label, dates in BROWSER_WINDOWS.items():
+            with self.subTest(window=label):
+                observation = self.client.get(
+                    "/en/excels/observation",
+                    {"definitionId": self.definition.pk, **dates},
+                    HTTP_HOST="localhost",
+                )
+                observed = self.rendered_sheet(observation, "observation")
+                self.assertIn("morning-herd", observed)
+                self.assertIn("01-Nov-2026 06:30:00", observed)
+                self.assertNotIn("december-0300", observed)
+
+                incident = self.client.get(
+                    "/en/excels/incident_report",
+                    {
+                        "authorityId": self.authority.pk,
+                        "reportTypeId": self.report_type.pk,
+                        **dates,
+                    },
+                    HTTP_HOST="localhost",
+                )
+                self.assertEqual(200, incident.status_code)
+                incident_body = response_bytes(incident)
+                self.assertTrue(xls_contains(incident_body, str(self.morning_report.id)))
+                self.assertFalse(
+                    xls_contains(incident_body, str(self.december_0300.id))
+                )
+                self.assertFalse(
+                    xls_contains(incident_body, str(self.december_0630.id))
+                )
+
+                inactive = self.client.get(
+                    "/en/excels/inactive_reporter",
+                    {"authorityId": self.authority.pk, **dates},
+                    HTTP_HOST="localhost",
+                )
+                inactive_body = response_bytes(inactive)
+                self.assertFalse(xls_contains(inactive_body, self.morning_user.username))
+                self.assertTrue(xls_contains(inactive_body, self.december_user.username))
+
+                performance = self.client.get(
+                    "/en/excels/reporter_performance",
+                    {"authorityId": self.authority.pk, **dates},
+                    HTTP_HOST="localhost",
+                )
+                performed = response_bytes(performance)
+                self.assertEqual(200, performance.status_code)
+                self.assertTrue(xls_contains(performed, "01-Nov-2026"))
+                self.assertTrue(xls_contains(performed, "30-Nov-2026"))
+                self.assertFalse(xls_contains(performed, "01-Dec-2026"))
+                self.assertTrue(xls_contains(performed, self.morning_user.username))
+
+                lahis = self.client.get(
+                    "/en/excels/lahis_summarized_table",
+                    dates,
+                    HTTP_HOST="localhost",
+                )
+                summarized = self.rendered_sheet(lahis, "Summarized table")
+                self.assertIn(str(self.morning_report.id), summarized)
+                self.assertNotIn(str(self.december_0300.id), summarized)
+                self.assertNotIn(str(self.december_0630.id), summarized)
+
+
 @override_settings(REPORTING_TIME_ZONE="Asia/Vientiane")
 class DashboardReportingTimezoneTests(TestCase):
     client_class = JSONWebTokenClient
@@ -348,7 +507,7 @@ class DashboardReportingTimezoneTests(TestCase):
     def test_charts_bucket_0630_on_the_local_day_and_include_the_end(self):
         morning = self.create_report("2026-10-31T23:30:00+00:00", date(2026, 11, 1))
         last = self.create_report(
-            "2026-11-01T16:59:59.999999+00:00", date(2026, 11, 1)
+            "2026-11-01T16:59:59.999+00:00", date(2026, 11, 1)
         )
         self.create_report("2026-10-31T16:59:59+00:00", date(2026, 10, 31))
         self.create_report("2026-11-01T17:00:00+00:00", date(2026, 11, 2))
@@ -422,6 +581,63 @@ class DashboardReportingTimezoneTests(TestCase):
         )
         self.assertEqual(morning.pk, later_case_report.pk)
         self.assertIsNotNone(last.pk)
+
+    def test_summary_filters_keep_the_supplied_hour(self):
+        inside = self.create_report("2026-10-31T23:30:00+00:00", date(2026, 11, 1))
+        outside = self.create_report("2026-11-01T00:30:00+00:00", date(2026, 11, 1))
+        case = Case.objects.create(report=inside)
+        case.authorities.add(self.authority)
+        variables = {
+            "authorityId": self.authority.id,
+            # 06:00–07:00 on 1 Nov in Asia/Vientiane. 06:30 is the previous UTC day.
+            "fromDate": "2026-10-31T23:00:00.000Z",
+            "toDate": "2026-11-01T00:00:00.000Z",
+        }
+        report_rows = self.execute(
+            """
+            query ($authorityId: Int!, $fromDate: DateTime, $toDate: DateTime) {
+              summaryReportByCategoryQuery(
+                authorityId: $authorityId
+                fromDate: $fromDate
+                toDate: $toDate
+              ) { day total }
+            }
+            """,
+            variables,
+        )["summaryReportByCategoryQuery"]
+        case_rows = self.execute(
+            """
+            query ($authorityId: Int!, $fromDate: DateTime, $toDate: DateTime) {
+              summaryCaseByCategoryQuery(
+                authorityId: $authorityId
+                fromDate: $fromDate
+                toDate: $toDate
+              ) { day total }
+            }
+            """,
+            variables,
+        )["summaryCaseByCategoryQuery"]
+        contribution_rows = self.execute(
+            """
+            query ($userId: Int!, $fromDate: DateTime, $toDate: DateTime) {
+              summaryContributionQuery(
+                userId: $userId
+                fromDate: $fromDate
+                toDate: $toDate
+              ) { day total }
+            }
+            """,
+            {
+                "userId": self.user.id,
+                "fromDate": variables["fromDate"],
+                "toDate": variables["toDate"],
+            },
+        )["summaryContributionQuery"]
+
+        self.assertEqual([{"day": "2026-11-01", "total": 1}], report_rows)
+        self.assertEqual([{"day": "2026-11-01", "total": 1}], case_rows)
+        self.assertEqual([{"day": "2026-11-01", "total": 1}], contribution_rows)
+        self.assertNotEqual(outside.created_at, inside.created_at)
 
     def test_events_today_is_the_reporting_date_before_0700(self):
         included = self.create_report(

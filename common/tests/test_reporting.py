@@ -5,6 +5,7 @@ from django.test import SimpleTestCase, override_settings
 
 from common.reporting import (
     ReportingWindow,
+    browser_calendar_day,
     calendar_day,
     format_reporting_datetime,
     local_day_bounds,
@@ -38,22 +39,53 @@ class ReportingTimezoneHelperTests(SimpleTestCase):
         self.assertTrue(start <= last_instant < end)
         self.assertFalse(start <= next_day < end)
 
-    def test_browser_november_instants_cover_the_local_month(self):
-        # Laos date picker: 1 Nov 00:00 through 30 Nov 23:59:59.999.
-        window = ReportingWindow.from_bounds(
-            "2026-10-31T17:00:00.000Z",
-            "2026-11-30T16:59:59.999Z",
-        )
+    def test_picked_calendar_days_use_reporting_midnight_bounds(self):
+        window = ReportingWindow.for_days(date(2026, 11, 1), date(2026, 11, 30))
 
         self.assertEqual(datetime(2026, 11, 1, tzinfo=LAOS), window.start)
         self.assertEqual(datetime(2026, 12, 1, tzinfo=LAOS), window.end)
-        self.assertEqual(datetime(2026, 11, 30, tzinfo=LAOS), window.until)
-        first_morning = datetime(2026, 10, 31, 23, 30, tzinfo=timezone.utc)
-        last_evening = datetime(2026, 11, 30, 16, 30, tzinfo=timezone.utc)
+        morning = datetime(2026, 10, 31, 23, 30, tzinfo=timezone.utc)
+        december_0300 = datetime(2026, 11, 30, 20, 0, tzinfo=timezone.utc)
+        self.assertTrue(window.start <= morning < window.end)
+        self.assertFalse(window.start <= december_0300 < window.end)
+
+    def test_utc_browser_end_of_day_stays_30_november(self):
+        # Selecting 30 Nov in a UTC browser is 23:59:59.999Z, which is
+        # already 1 Dec in Asia/Vientiane. The picked day is still 30 Nov.
+        self.assertEqual(
+            date(2026, 11, 30),
+            browser_calendar_day("2026-11-30T23:59:59.999Z", 0),
+        )
+        self.assertEqual(
+            date(2026, 11, 1),
+            browser_calendar_day("2026-11-01T00:00:00.000Z", 0),
+        )
+        window = ReportingWindow.for_days(
+            browser_calendar_day("2026-11-01T00:00:00.000Z", 0),
+            browser_calendar_day("2026-11-30T23:59:59.999Z", 0),
+        )
         december_morning = datetime(2026, 11, 30, 23, 30, tzinfo=timezone.utc)
-        self.assertTrue(window.start <= first_morning < window.end)
-        self.assertTrue(window.start <= last_evening < window.end)
+        self.assertEqual(datetime(2026, 12, 1, tzinfo=LAOS), window.end)
         self.assertFalse(window.start <= december_morning < window.end)
+
+    def test_vientiane_browser_offset_recovers_the_picked_days(self):
+        # JavaScript timezoneOffset for UTC+7 is -420. Convert, don't relabel.
+        self.assertEqual(
+            date(2026, 11, 1),
+            browser_calendar_day("2026-10-31T17:00:00.000Z", -420),
+        )
+        self.assertEqual(
+            date(2026, 11, 30),
+            browser_calendar_day("2026-11-30T16:59:59.999Z", -420),
+        )
+        window = ReportingWindow.for_days(
+            date(2026, 11, 1),
+            date(2026, 11, 30),
+        )
+        morning = datetime(2026, 10, 31, 23, 30, tzinfo=timezone.utc)
+        december_0300 = datetime(2026, 11, 30, 20, 0, tzinfo=timezone.utc)
+        self.assertTrue(window.start <= morning < window.end)
+        self.assertFalse(window.start <= december_0300 < window.end)
 
     @override_settings(REPORTING_TIME_ZONE="America/New_York")
     def test_configured_timezone_is_not_hard_coded_to_laos(self):

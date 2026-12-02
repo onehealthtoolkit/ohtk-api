@@ -6,12 +6,12 @@ Day windows are start-inclusive and end-exclusive.
 """
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone as dt_timezone
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
+from django.utils.dateparse import parse_date, parse_datetime
 
 
 def reporting_timezone() -> ZoneInfo:
@@ -38,7 +38,11 @@ def _as_aware(value: datetime) -> datetime:
 
 
 def calendar_day(value, tzinfo=None):
-    """Calendar day of a date, datetime, or ISO instant in the reporting timezone."""
+    """Calendar day of an instant in the reporting timezone.
+
+    This is the day a stored timestamp belongs to. It is not the day a
+    browser user picked: that date comes from the browser zone.
+    """
     if value is None or value == "":
         return None
     tzinfo = tzinfo or reporting_timezone()
@@ -48,8 +52,35 @@ def calendar_day(value, tzinfo=None):
         return value
     parsed = parse_datetime(str(value))
     if parsed is None:
-        return None
+        return parse_date(str(value))
     return _as_aware(parsed).astimezone(tzinfo).date()
+
+
+def browser_timezone(js_offset_minutes):
+    """Zone from ``Date.getTimezoneOffset()``. UTC+7 is -420."""
+    return dt_timezone(timedelta(minutes=-int(js_offset_minutes)))
+
+
+def browser_calendar_day(value, js_offset_minutes):
+    """Calendar date of an instant in the browser zone.
+
+    Converts the instant. It does not replace the timestamp's offset, and
+    it does not read the instant in ``REPORTING_TIME_ZONE``. A ``YYYY-MM-DD``
+    string is already a calendar date and is returned as-is.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        aware = _as_aware(value)
+    elif isinstance(value, date):
+        return value
+    else:
+        text = str(value).strip()
+        parsed = parse_datetime(text)
+        if parsed is None:
+            return parse_date(text)
+        aware = _as_aware(parsed)
+    return aware.astimezone(browser_timezone(js_offset_minutes)).date()
 
 
 def local_day_bounds(day: date, tzinfo=None):
@@ -68,15 +99,18 @@ class ReportingWindow:
     tzinfo: ZoneInfo
 
     @classmethod
-    def from_bounds(cls, from_value, to_value, tzinfo=None):
+    def for_days(cls, from_day, to_day, tzinfo=None):
+        """Midnight bounds in the reporting timezone for picked calendar days.
+
+        ``from_day`` is inclusive and ``to_day`` is inclusive. The returned
+        ``end`` is the next local midnight, so the filter is end-exclusive.
+        """
         tzinfo = tzinfo or reporting_timezone()
-        start_day = calendar_day(from_value, tzinfo)
-        end_day = calendar_day(to_value, tzinfo)
         start = end = None
-        if start_day is not None:
-            start, _ignored = local_day_bounds(start_day, tzinfo)
-        if end_day is not None:
-            _ignored, end = local_day_bounds(end_day, tzinfo)
+        if from_day is not None:
+            start, _ignored = local_day_bounds(from_day, tzinfo)
+        if to_day is not None:
+            _ignored, end = local_day_bounds(to_day, tzinfo)
         return cls(start=start, end=end, tzinfo=tzinfo)
 
     @property
@@ -103,4 +137,13 @@ def apply_created_at_window(queryset, window: ReportingWindow, field="created_at
         queryset = queryset.filter(**{f"{field}__gte": window.start})
     if window.end is not None:
         queryset = queryset.filter(**{f"{field}__lt": window.end})
+    return queryset
+
+
+def apply_supplied_instants(queryset, start, end, field="created_at"):
+    """Keep a DateTime filter exactly as the client sent it."""
+    if start is not None:
+        queryset = queryset.filter(**{f"{field}__gte": start})
+    if end is not None:
+        queryset = queryset.filter(**{f"{field}__lte": end})
     return queryset

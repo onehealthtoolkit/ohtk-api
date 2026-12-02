@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from django.http import HttpResponse, HttpResponseBadRequest
 from accounts.models import Authority, AuthorityUser
 import xlwt
-from django.utils.dateparse import parse_datetime
+from django.utils.dateparse import parse_date, parse_datetime
 from observations.models import Definition, MonitoringRecord, SubjectRecord
 from reports.models.report import IncidentReport, ZeroReport
 from django.db.models import Count, OuterRef, Subquery, Func
@@ -11,6 +11,7 @@ from django.db.models import Count, OuterRef, Subquery, Func
 from common.reporting import (
     ReportingWindow,
     apply_created_at_window,
+    browser_calendar_day,
     format_reporting_datetime,
     reporting_timezone,
 )
@@ -806,18 +807,35 @@ def export_observation_xls(request):
     # return HttpResponse(json.dumps(dataList, indent=4))
 
 
-def parse_date_from_str(request) -> ReportingWindow:
-    """Reporting-timezone day window for an Excel export.
+def _calendar_day_param(value):
+    if value is None or str(value).strip() == "":
+        return None
+    day = parse_date(str(value).strip())
+    if day is None:
+        raise ValueError("Expected YYYY-MM-DD")
+    return day
 
-    The browser sends the selected range as UTC instants. Each instant's
-    calendar day is taken in ``REPORTING_TIME_ZONE``. The result is
-    start-inclusive and end-exclusive. ``timezoneOffset`` is ignored: it used
-    to relabel those instants and shift the window by the offset.
+
+def parse_date_from_str(request) -> ReportingWindow:
+    """Excel window for the calendar days the user picked.
+
+    ``fromDay`` and ``toDay`` are ``YYYY-MM-DD`` dates. They are applied as
+    midnight bounds in ``REPORTING_TIME_ZONE``: ``fromDay`` inclusive and
+    ``toDay`` inclusive, so the upper timestamp is the next local midnight.
+
+    Existing clients still send ``fromDate`` and ``toDate`` as UTC instants
+    plus JavaScript ``timezoneOffset``. The offset converts each instant to
+    the browser-local calendar date. The offset is not written onto the
+    instant, and the instant is not read in the reporting timezone.
     """
-    return ReportingWindow.from_bounds(
-        request.GET.get("fromDate"),
-        request.GET.get("toDate"),
-    )
+    from_day = _calendar_day_param(request.GET.get("fromDay"))
+    to_day = _calendar_day_param(request.GET.get("toDay"))
+    offset = request.GET.get("timezoneOffset", "0")
+    if from_day is None:
+        from_day = browser_calendar_day(request.GET.get("fromDate"), offset)
+    if to_day is None:
+        to_day = browser_calendar_day(request.GET.get("toDate"), offset)
+    return ReportingWindow.for_days(from_day, to_day)
 
 
 def auto_column_width(ws, col_num, value):

@@ -10,8 +10,7 @@ from accounts.models import Authority, AuthorityUser, User
 from cases.models import Case
 from cases.schema import CaseType
 from common.reporting import (
-    ReportingWindow,
-    apply_created_at_window,
+    apply_supplied_instants,
     reporting_localdate,
     reporting_timezone,
 )
@@ -162,9 +161,7 @@ class Query(graphene.ObjectType):
                 .order_by("report_type__category__ordering", "day")
             )
             # print(q.query)
-            q = apply_created_at_window(
-                q, ReportingWindow.from_bounds(from_date, to_date)
-            )
+            q = apply_supplied_instants(q, from_date, to_date)
 
             return q
         else:
@@ -197,13 +194,10 @@ class Query(graphene.ObjectType):
                 )
                 .order_by("report__report_type__category__ordering", "day")
             )
-            # The day axis is the report's created day, so the window uses the
-            # same timestamp. Filtering on Case.created_at dropped reports filed
-            # inside the range when the case row was created later.
-            q = apply_created_at_window(
-                q,
-                ReportingWindow.from_bounds(from_date, to_date),
-                field="report__created_at",
+            # The day axis is the report's created day, so the filter uses that
+            # timestamp. The instants stay exactly as supplied.
+            q = apply_supplied_instants(
+                q, from_date, to_date, field="report__created_at"
             )
 
             return q
@@ -223,9 +217,7 @@ class Query(graphene.ObjectType):
                 .order_by("day")
             )
             # print(q.query)
-            q = apply_created_at_window(
-                q, ReportingWindow.from_bounds(from_date, to_date)
-            )
+            q = apply_supplied_instants(q, from_date, to_date)
 
             return q
         else:
