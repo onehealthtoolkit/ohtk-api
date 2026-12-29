@@ -95,6 +95,22 @@ class CaseNumberCounter(models.Model):
     last_number = models.PositiveBigIntegerField(default=0)
 
 
+class CasePrefixNumberCounter(models.Model):
+    """One annual sequence per district prefix in the active tenant schema (D32)."""
+
+    prefix = models.CharField(max_length=16)
+    year = models.PositiveSmallIntegerField()
+    last_number = models.PositiveBigIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["prefix", "year"],
+                name="case_prefix_number_counter_unique",
+            )
+        ]
+
+
 class Case(BaseModel):
     class CloseSource(models.TextChoices):
         OFFICER = "officer", "Officer"
@@ -109,6 +125,9 @@ class Case(BaseModel):
     objects = BaseModelManager()
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    number_prefix = models.CharField(
+        max_length=16, blank=True, default="", editable=False
+    )
     number_year = models.PositiveSmallIntegerField(null=True, blank=True, editable=False)
     number_sequence = models.PositiveBigIntegerField(null=True, blank=True, editable=False)
     report = models.ForeignKey(
@@ -158,11 +177,16 @@ class Case(BaseModel):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["number_year", "number_sequence"], name="case_number_unique"
+                fields=["number_prefix", "number_year", "number_sequence"],
+                name="case_number_unique",
             ),
             models.CheckConstraint(
                 check=(
-                    models.Q(number_year__isnull=True, number_sequence__isnull=True)
+                    models.Q(
+                        number_prefix="",
+                        number_year__isnull=True,
+                        number_sequence__isnull=True,
+                    )
                     | models.Q(
                         number_year__isnull=False,
                         number_sequence__isnull=False,
@@ -179,24 +203,34 @@ class Case(BaseModel):
     def case_number(self):
         if self.number_year is None or self.number_sequence is None:
             return None
+        if self.number_prefix:
+            return (
+                f"{self.number_prefix}-"
+                f"{self.number_year % 100:02d}-"
+                f"{self.number_sequence:05d}"
+            )
         return f"{self.number_year:04d}-{self.number_sequence:06d}"
 
     def save(self, force_insert=False, force_update=False, using=None, update_fields=None):
         using = using or router.db_for_write(type(self), instance=self)
-        number_fields = {"number_year", "number_sequence"}
+        number_fields = {"number_prefix", "number_year", "number_sequence"}
         if not self._state.adding:
             if update_fields is None or number_fields.intersection(update_fields):
                 stored = (
                     type(self)
                     ._base_manager.using(using)
-                    .values_list("number_year", "number_sequence")
+                    .values_list("number_prefix", "number_year", "number_sequence")
                     .get(pk=self.pk)
                 )
-                current = (self.number_year, self.number_sequence)
+                current = (self.number_prefix, self.number_year, self.number_sequence)
                 if current != stored:
-                    if current == (None, None) and update_fields is None:
+                    if current == ("", None, None) and update_fields is None:
                         # A stale instance loaded before backfill must not erase its ID.
-                        self.number_year, self.number_sequence = stored
+                        (
+                            self.number_prefix,
+                            self.number_year,
+                            self.number_sequence,
+                        ) = stored
                     else:
                         raise ValidationError("Case number cannot be changed")
             if update_fields is None and not force_insert:
@@ -216,7 +250,11 @@ class Case(BaseModel):
                 update_fields=update_fields,
             )
 
-        if self.number_year is not None or self.number_sequence is not None:
+        if (
+            self.number_prefix
+            or self.number_year is not None
+            or self.number_sequence is not None
+        ):
             raise ValidationError("Case number is allocated automatically")
         from cases.services.case_number import backfill_case_numbers, lock_case_numbers
 
@@ -230,10 +268,14 @@ class Case(BaseModel):
             )
             # Drain historical rows first so new Cases cannot take their numbers.
             backfill_case_numbers(using=using)
-            self.number_year, self.number_sequence = (
+            (
+                self.number_prefix,
+                self.number_year,
+                self.number_sequence,
+            ) = (
                 type(self)
                 ._base_manager.using(using)
-                .values_list("number_year", "number_sequence")
+                .values_list("number_prefix", "number_year", "number_sequence")
                 .get(pk=self.pk)
             )
             return result
