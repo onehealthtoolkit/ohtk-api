@@ -4,6 +4,7 @@ from tenants.schema import Query as TenantsQuery
 from tenants.schema import Mutation as TenantsMutation
 from accounts.schema import Query as AccountsQuery
 from accounts.schema import Mutation as AccountsMutation
+from accounts.schema.mutations.refresh_token_mutation import ActiveUserRefresh
 from census.schema import Query as CensusQuery
 from census.schema import Mutation as CensusMutation
 from threads.schema import Query as ThreadQuery
@@ -55,7 +56,7 @@ class Mutation(
 ):
     token_auth = graphql_jwt.ObtainJSONWebToken.Field()
     verify_token = graphql_jwt.Verify.Field()
-    refresh_token = graphql_jwt.Refresh.Field()
+    refresh_token = ActiveUserRefresh.Field()
     revoke_token = graphql_jwt.Revoke.Field()
     delete_token_cookie = graphql_jwt.DeleteJSONWebTokenCookie.Field()
     delete_refresh_token_cookie = graphql_jwt.DeleteRefreshTokenCookie.Field()
