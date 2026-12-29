@@ -31,8 +31,9 @@ class AuthorityAdmin(BaseModelAdmin):
     search_fields = (
         "name",
         "code",
+        "case_code",
     )
-    list_display = ("code", "name")
+    list_display = ("code", "case_code", "name")
     autocomplete_fields = ["inherits"]
 
 

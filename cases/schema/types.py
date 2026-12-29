@@ -21,7 +21,7 @@ from common.types import AdminValidationProblem
 from common.filters import EmptyListInsensitiveFilterSet
 from reports.models.report import IncidentReport
 from reports.schema.types import IncidentReportType
-from cases.services.case_number import parse_case_number
+from cases.services.case_number import case_number_search_q
 
 
 class StateDefinitionType(DjangoObjectType):
@@ -302,9 +302,9 @@ class CaseTypeFilter(EmptyListInsensitiveFilterSet):
             | Q(report__ai_suspected__icontains=text)
             | Q(description__icontains=text)
         )
-        number = parse_case_number(text)
-        if number:
-            search |= Q(number_year=number[0], number_sequence=number[1])
+        number_q = case_number_search_q(text)
+        if number_q is not None:
+            search |= number_q
         return queryset.filter(search)
 
     def case_statuses_filter(self, queryset, name, value):

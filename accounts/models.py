@@ -16,11 +16,19 @@ class Authority(BaseModel):
     class Meta:
         ordering = ("name",)
         verbose_name_plural = "Authorities"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["case_code"],
+                condition=Q(deleted_at__isnull=True) & ~Q(case_code=""),
+                name="authority_case_code_unique_non_empty",
+            )
+        ]
 
     objects = BaseModelManager()
     objects_original = models.Manager()
 
     code = models.CharField(max_length=20, unique=True)
+    case_code = models.CharField(max_length=10, blank=True, default="")
     name = models.CharField(max_length=512)
     inherits = models.ManyToManyField(
         "self", related_name="authority_inherits", symmetrical=False, blank=True
@@ -32,6 +40,13 @@ class Authority(BaseModel):
         symmetrical=False,
         blank=True,
     )
+
+    def save(self, *args, **kwargs):
+        if self.case_code is None:
+            self.case_code = ""
+        else:
+            self.case_code = self.case_code.strip().upper()
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return self.name
