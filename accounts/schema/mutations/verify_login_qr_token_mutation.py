@@ -1,4 +1,6 @@
 import graphene
+from django.utils.translation import gettext as _
+from graphql_jwt import exceptions
 from graphql_jwt.refresh_token.shortcuts import create_refresh_token
 from graphql_jwt.shortcuts import get_token
 from graphql_jwt.utils import jwt_decode
@@ -23,6 +25,8 @@ class VerifyLoginQRTokenMutation(graphene.Mutation):
 
         # get user from payload
         login_user = AuthorityUser.objects.get(username=payload["username"])
+        if not login_user.is_active:
+            raise exceptions.JSONWebTokenError(_("User is disabled"))
 
         # if token is valid, create token , refresh_token and return
         token = get_token(login_user)
